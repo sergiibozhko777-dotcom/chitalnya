@@ -1,0 +1,147 @@
+<div id="app" class="no-doc">
+
+  <!-- Верхняя панель -->
+  <header id="bar">
+    <button id="btn-side" class="ic" title="Боковая панель" aria-label="Боковая панель"></button>
+    <div id="title">Читальня</div>
+    <div id="pager">
+      <button id="btn-prev" class="ic wide-only" title="Предыдущая страница" aria-label="Предыдущая страница"></button>
+      <button id="page-ind" title="Перейти к странице">—</button>
+      <button id="btn-next" class="ic wide-only" title="Следующая страница" aria-label="Следующая страница"></button>
+    </div>
+    <div id="tools">
+      <button id="btn-zoom-out" class="ic wide-only" title="Мельче" aria-label="Мельче"></button>
+      <button id="btn-zoom-in" class="ic wide-only" title="Крупнее" aria-label="Крупнее"></button>
+      <button id="btn-search" class="ic" title="Поиск по документу" aria-label="Поиск"></button>
+      <button id="btn-mark" class="ic" title="Закладка на этой странице" aria-label="Закладка"></button>
+      <button id="btn-more" class="ic" title="Ещё" aria-label="Ещё"></button>
+    </div>
+  </header>
+
+  <!-- Боковая панель: каталог, оглавление, миниатюры, закладки, поиск -->
+  <aside id="side">
+    <nav id="tabs">
+      <button data-tab="catalog">Каталог</button>
+      <button data-tab="outline">Оглавление</button>
+      <button data-tab="thumbs">Миниатюры</button>
+      <button data-tab="marks">Закладки</button>
+      <button data-tab="search">Поиск</button>
+    </nav>
+
+    <section class="panel" data-panel="catalog">
+      <div class="panel-tools">
+        <button id="btn-open-folder" class="btn">Открыть папку</button>
+        <button id="btn-open-files" class="btn">Открыть файлы</button>
+      </div>
+      <button id="btn-reopen" class="btn wide" hidden></button>
+      <input id="catalog-filter" type="search" placeholder="Фильтр по названию" autocomplete="off" hidden>
+      <div id="catalog-head" class="note"></div>
+      <div id="catalog-tree"></div>
+      <div id="recent-box" hidden>
+        <div class="group-title">Недавние</div>
+        <div id="recent-list"></div>
+      </div>
+    </section>
+
+    <section class="panel" data-panel="outline" hidden>
+      <div id="outline-tree"></div>
+    </section>
+
+    <section class="panel" data-panel="thumbs" hidden>
+      <div id="thumb-grid"></div>
+    </section>
+
+    <section class="panel" data-panel="marks" hidden>
+      <div class="panel-tools">
+        <button id="btn-add-mark" class="btn wide">Закладка на эту страницу</button>
+      </div>
+      <div id="mark-list"></div>
+    </section>
+
+    <section class="panel" data-panel="search" hidden>
+      <form id="search-form" class="panel-tools">
+        <input id="search-input" type="search" placeholder="Слово или фраза" autocomplete="off" enterkeyhint="search">
+        <button class="btn" type="submit">Найти</button>
+      </form>
+      <div id="search-status" class="note"></div>
+      <div id="search-list"></div>
+    </section>
+  </aside>
+  <div id="shade"></div>
+
+  <!-- Место для страниц -->
+  <main id="view" tabindex="0">
+    <div id="welcome">
+      <div class="welcome-box">
+        <h1>Читальня</h1>
+        <p>Читает PDF и DjVu прямо с диска. Интернет не нужен, файлы никуда не отправляются.</p>
+        <div class="welcome-buttons">
+          <button id="w-open-folder" class="btn big">Открыть папку библиотеки</button>
+          <button id="w-open-files" class="btn big">Открыть файлы</button>
+        </div>
+        <button id="w-reopen" class="btn big wide" hidden></button>
+        <p class="note" id="welcome-hint"></p>
+        <div id="w-recent" hidden>
+          <div class="group-title">Недавние</div>
+          <div id="w-recent-list"></div>
+        </div>
+      </div>
+    </div>
+    <div id="pages"></div>
+    <div id="loading" hidden><div class="loading-box"></div></div>
+  </main>
+
+  <!-- Нижняя полоска: быстрая перемотка по документу -->
+  <footer id="foot">
+    <input id="scrub" type="range" min="1" max="1" value="1" step="1" aria-label="Перемотка по страницам">
+  </footer>
+
+  <!-- Полоска перехода между найденными местами -->
+  <div id="hitbar" hidden>
+    <button id="hit-prev" class="ic" title="Предыдущее место" aria-label="Предыдущее место"></button>
+    <span id="hit-count"></span>
+    <button id="hit-next" class="ic" title="Следующее место" aria-label="Следующее место"></button>
+    <button id="hit-close" class="ic" title="Убрать подсветку" aria-label="Убрать подсветку"></button>
+  </div>
+
+  <!-- Меню «Ещё» -->
+  <div id="menu" hidden>
+    <div class="menu-row">
+      <span class="menu-label">Страница</span>
+      <div class="seg" id="seg-color">
+        <button data-color="normal">обычная</button>
+        <button data-color="sepia">сепия</button>
+        <button data-color="night">ночная</button>
+        <button data-color="gray">серая</button>
+      </div>
+    </div>
+    <div class="menu-row">
+      <span class="menu-label">Размер</span>
+      <div class="seg">
+        <button id="m-fit-width">по ширине</button>
+        <button id="m-fit-page">целиком</button>
+        <button id="m-zoom-out">−</button>
+        <button id="m-zoom-in">+</button>
+      </div>
+    </div>
+    <button class="menu-item" id="m-spread">Разворот: две страницы рядом</button>
+    <button class="menu-item" id="m-rotate">Повернуть по часовой</button>
+    <button class="menu-item" id="m-reading">Режим чтения: убрать панели</button>
+    <hr>
+    <button class="menu-item" id="m-open-folder">Открыть папку…</button>
+    <button class="menu-item" id="m-open-files">Открыть файлы…</button>
+    <hr>
+    <button class="menu-item" id="m-export">Сохранить закладки и места чтения в файл</button>
+    <button class="menu-item" id="m-import">Загрузить закладки и места чтения из файла</button>
+    <hr>
+    <button class="menu-item" id="m-about">О программе</button>
+  </div>
+
+  <button id="btn-exit-reading" class="ic" title="Показать панели" aria-label="Показать панели" hidden></button>
+  <div id="toast" hidden></div>
+
+  <!-- Системные окна выбора файлов и папок вызываются через эти скрытые поля -->
+  <input type="file" id="pick-files" multiple hidden>
+  <input type="file" id="pick-folder" webkitdirectory multiple hidden>
+  <input type="file" id="pick-state" accept=".json,application/json" hidden>
+</div>

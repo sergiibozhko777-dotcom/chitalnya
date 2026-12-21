@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<!--
+  Читальня — файл-страница. Версия {{ВЕРСИЯ}}.
+
+  Это один самодостаточный файл: программа для чтения PDF и DjVu, которая
+  работает в браузере на Mac, iPhone и iPad. Интернет ей не нужен, документы
+  никуда не отправляются — они читаются прямо с диска.
+
+  Как устроен файл:
+    1. стили и разметка окна — открытым текстом ниже;
+    2. «груз» — вся программа и две сторонние библиотеки (PDF.js и DjVu.js),
+       сжатые gzip и записанные буквами (base64) в блоке <script id="cargo">;
+    3. распаковщик в самом конце: при открытии он распаковывает груз в памяти
+       и запускает программу.
+
+  Этот файл собирается скриптом «собрать.py» из исходников; править лучше их.
+-->
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Читальня">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="theme-color" content="#f4f1ea">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" type="image/png" href="icon-192.png">
+<title>Читальня</title>
+<style>
+{{СТИЛЬ}}
+</style>
+</head>
+<body>
+{{РАЗМЕТКА}}
+<div id="splash">
+  <div class="splash-box">
+    <div class="splash-title">Читальня</div>
+    <div class="msg">Распаковывается…</div>
+  </div>
+</div>
+<script id="cargo" type="application/octet-stream">{{ГРУЗ}}</script>
+<script>
+/*
+ * Распаковщик. Груз — это gzip-поток, внутри которого подряд лежат:
+ *   4 байта — длина оглавления; оглавление (JSON: имя и размер каждого файла);
+ *   затем сами файлы друг за другом.
+ * Распаковка идёт средствами браузера (DecompressionStream), на диск ничего
+ * не пишется: файлы живут в памяти, пока открыта страница.
+ */
+(async () => {
+  const splash = document.getElementById('splash');
+  const fail = (text, err) => {
+    splash.classList.add('error');
+    splash.querySelector('.msg').textContent = text;
+    if (err) console.error(err);
+  };
+  try {
+    if (!('DecompressionStream' in window)) {
+      return fail('Этот браузер слишком старый для Читальни. Нужен Safari 16.4 и новее или свежий Chrome.');
+    }
+    // 1. Буквы base64 → байты.
+    const letters = document.getElementById('cargo').textContent.trim();
+    let packed;
+    if (typeof Uint8Array.fromBase64 === 'function') {
+      packed = Uint8Array.fromBase64(letters);
+    } else {
+      const bin = atob(letters);
+      packed = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) packed[i] = bin.charCodeAt(i);
+    }
+    // 2. Распаковка gzip.
+    const stream = new Blob([packed]).stream().pipeThrough(new DecompressionStream('gzip'));
+    const raw = new Uint8Array(await new Response(stream).arrayBuffer());
+    // 3. Разбор оглавления и нарезка на файлы.
+    const headLength = new DataView(raw.buffer).getUint32(0);
+    const index = JSON.parse(new TextDecoder().decode(raw.subarray(4, 4 + headLength)));
+    const files = {};
+    let offset = 4 + headLength;
+    for (const item of index) {
+      files[item.name] = raw.subarray(offset, offset + item.size);
+      offset += item.size;
+    }
+    const address = name => URL.createObjectURL(new Blob([files[name]], { type: 'text/javascript' }));
+    const runScript = name => new Promise((resolve, reject) => {
+      const tag = document.createElement('script');
+      tag.src = address(name);
+      tag.onload = resolve;
+      tag.onerror = () => reject(new Error('не запустилась часть «' + name + '»'));
+      document.head.append(tag);
+    });
+    // 4. Даёт ли браузер запускать фоновые потоки из памяти страницы? Обычно да,
+    //    но, например, Safari не даёт этого файлу, открытому прямо с диска, —
+    //    причём молча: поток просто не отвечает. Поэтому пробуем и ждём ответа.
+    const threadWorks = options => new Promise(resolve => {
+      let thread = null, settled = false;
+      const finish = ok => {
+        if (settled) return;
+        settled = true;
+        try { if (thread) thread.terminate(); } catch (e) {}
+        resolve(ok);
+      };
+      try {
+        thread = new Worker(URL.createObjectURL(new Blob(['postMessage(1)'], { type: 'text/javascript' })), options);
+        thread.onmessage = () => finish(true);
+        thread.onerror = () => finish(false);
+      } catch (e) { finish(false); }
+      setTimeout(() => finish(false), 1500);
+    });
+    const [plainThread, moduleThread] = await Promise.all([threadWorks(), threadWorks({ type: 'module' })]);
+    // 5. PDF.js — модуль; разбор PDF у него идёт в фоновом потоке (отдельный файл
+    //    груза). Если потоков нет, тот же файл подключается прямо сюда, и PDF.js
+    //    сам переходит на работу в основном потоке.
+    const pdfjs = await import(address('pdf.mjs'));
+    const pdfThreadAddress = address('pdf.worker.mjs');
+    pdfjs.GlobalWorkerOptions.workerSrc = pdfThreadAddress;
+    if (!moduleThread) globalThis.pdfjsWorker = await import(pdfThreadAddress);
+    // 6. DjVu.js — обычный скрипт, создаёт глобальный объект DjVu.
+    await runScript('djvu.js');
+    // 7. Сама программа. Ей передаются PDF.js и остальной груз: декодеры картинок
+    //    и два крошечных пробных документа для «проверки устройства».
+    window.__chitalnya = {
+      version: '{{ВЕРСИЯ}}',
+      pdfjs,
+      embedded: files,
+      threads: { plain: plainThread, module: moduleThread },
+      pdfThreadAddress,
+    };
+    await runScript('app.js');
+    splash.remove();
+  } catch (err) {
+    fail('Не удалось распаковать программу: ' + (err && err.message || err), err);
+  }
+})();
+</script>
+</body>
+</html>
