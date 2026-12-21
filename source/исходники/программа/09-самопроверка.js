@@ -74,6 +74,16 @@ async function deviceCheck() {
     add('Работа без интернета', true, location.protocol === 'file:' ? 'страница открыта с диска — интернет не нужен' : 'страница открыта не с сайта — проверять нечего');
   }
 
+  // Каталог хранится в памяти браузера; если её не дали, папки не запомнятся.
+  let memory = false;
+  try {
+    await handleBox.set('проба', 1);
+    memory = (await handleBox.get('проба')) === 1;
+  } catch (err) { console.warn(err); }
+  add('Память каталога', memory, !memory ? 'браузер не даёт: папки придётся показывать заново при каждом запуске'
+    : library.roots.size ? 'запомнено: ' + plural(library.roots.size, 'папка', 'папки', 'папок') + ', ' + plural(library.entries.length, 'документ', 'документа', 'документов')
+      : 'работает, каталог пока пуст');
+
   add('Экран', true, window.innerWidth + '×' + window.innerHeight + ' точек, чёткость ×' + (window.devicePixelRatio || 1));
   return lines;
 }

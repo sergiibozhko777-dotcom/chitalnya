@@ -25,7 +25,7 @@ import struct
 import sys
 from pathlib import Path
 
-ВЕРСИЯ = "1.0 (2026-12-21)"
+ВЕРСИЯ = "1.1 (2026-12-21)"
 
 КОРЕНЬ = Path(__file__).resolve().parent
 ИСХОДНИКИ = КОРЕНЬ / "исходники"

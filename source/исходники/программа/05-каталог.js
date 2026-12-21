@@ -1,60 +1,125 @@
 /*
- * Часть 5: каталог — дерево папок и документов.
+ * Часть 5: каталог — папки библиотеки и документы в них.
  *
- * Страница не видит диск сама: человек показывает ей папку или файлы
- * через системное окно выбора. Откуда бы ни пришёл список, он приводится
- * к одному виду — массиву записей:
- *   { name, path, size, kind, key, getBlob() }
- * path — путь от выбранной папки; getBlob() отдаёт содержимое файла.
+ * Страница не видит ни диск, ни iCloud сама: человек показывает ей папку
+ * через системное окно выбора. Библиотека обычно лежит в нескольких папках
+ * (журналы, книги, энциклопедии…), поэтому каталог держит несколько «корней» —
+ * по одному на каждую показанную папку.
+ *
+ * Список документов каждой папки запоминается в браузере. При следующем
+ * запуске каталог виден сразу, но папки «не подключены»: читать файлы можно
+ * только после того, как человек покажет папку снова. Коснулся документа —
+ * программа просит указать папку и сама открывает то, что просили.
+ *
+ * Запись о документе: { name, path, rel, root, size, kind, key, getBlob }
+ *   path — «Папка/подпапка/файл», rel — путь внутри своей папки;
+ *   getBlob() отдаёт содержимое; у неподключённой папки его нет (null).
  */
 
+const LOOSE = 'Выбранные файлы';       // условная «папка» для файлов, выбранных поштучно
+
 const library = {
-  title: '',
-  entries: [],
-  root: null,                 // дерево: {name, folders: Map, docs: [], count}
+  roots: new Map(),           // название папки → { title, entries, live, at }
+  handles: {},                // название папки → «ручка» (только Chrome на компьютере)
+  entries: [],                // все документы всех папок
+  tree: null,                 // дерево: { name, folders: Map, docs: [], count, root? }
   byPath: new Map(),
   byKey: new Map(),
   leaves: new Map(),          // запись → её строка в дереве (чтобы отметить открытый документ)
   current: null,
 
-  // ---------- загрузка списка ----------
+  // ---------- папки ----------
 
   /*
-   * Общий вход: принимает «сырые» записи {name, path, size, getBlob},
-   * отбрасывает служебное и не-документы, строит дерево.
+   * Добавляет папку в каталог или заменяет одноимённую. raw — «сырые» записи
+   * {path, size, getBlob}, пути считаются от самой папки. Служебное и то, что
+   * не PDF и не DjVu, отбрасывается. Возвращает число документов в папке.
    */
-  setEntries(title, raw) {
+  addRoot(title, raw, live = true) {
+    title = nfc(title);
     const entries = [];
     for (const item of raw) {
-      const path = nfc(item.path);
-      const parts = path.split('/');
-      const kind = docKind(parts[parts.length - 1]);
-      if (!kind || parts.some(isHiddenName)) continue;
+      const rel = nfc(item.path);
+      const parts = rel.split('/');
       const name = parts[parts.length - 1];
-      entries.push({ name, path, size: item.size, kind, key: item.size != null ? docKey(name, item.size) : null, getBlob: item.getBlob });
+      const kind = docKind(name);
+      if (!kind || parts.some(isHiddenName)) continue;
+      entries.push({
+        name, rel, root: title, path: title + '/' + rel, size: item.size, kind,
+        key: item.size != null ? docKey(name, item.size) : null,
+        getBlob: live ? item.getBlob : null,
+      });
     }
-    entries.sort((a, b) => byName(a.path, b.path));
-    this.title = title;
-    this.entries = entries;
-    this.byPath = new Map(entries.map(e => [e.path, e]));
-    this.byKey = new Map(entries.filter(e => e.key).map(e => [e.key, e]));
-    const root = { name: title, folders: new Map(), docs: [], count: 0 };
-    for (const entry of entries) {
-      const parts = entry.path.split('/');
-      let node = root;
-      node.count++;
-      for (const part of parts.slice(0, -1)) {
-        let next = node.folders.get(part);
-        if (!next) node.folders.set(part, next = { name: part, folders: new Map(), docs: [], count: 0 });
-        node = next;
-        node.count++;
-      }
-      node.docs.push(entry);
-    }
-    this.root = root;
-    this.render();
+    entries.sort((a, b) => byName(a.rel, b.rel));
+    this.roots.set(title, { title, entries, live, at: Date.now() });
+    this.rebuild();
     return entries.length;
   },
+
+  // Собирает общий список и дерево из всех папок.
+  rebuild() {
+    const titles = Array.from(this.roots.keys()).sort(byName);
+    this.entries = titles.flatMap(title => this.roots.get(title).entries);
+    this.byPath = new Map(this.entries.map(e => [e.path, e]));
+    // Одинаковый документ может лежать в двух папках — предпочитаем подключённую.
+    this.byKey = new Map();
+    for (const entry of this.entries) {
+      if (!entry.key) continue;
+      const known = this.byKey.get(entry.key);
+      if (!known || (!known.getBlob && entry.getBlob)) this.byKey.set(entry.key, entry);
+    }
+    const tree = { name: '', folders: new Map(), docs: [], count: 0 };
+    for (const title of titles) {
+      const top = { name: title, folders: new Map(), docs: [], count: 0, root: this.roots.get(title) };
+      tree.folders.set(title, top);
+      for (const entry of top.root.entries) {
+        let node = top;
+        node.count++;
+        tree.count++;
+        for (const part of entry.rel.split('/').slice(0, -1)) {
+          let next = node.folders.get(part);
+          if (!next) node.folders.set(part, next = { name: part, folders: new Map(), docs: [], count: 0 });
+          node = next;
+          node.count++;
+        }
+        node.docs.push(entry);
+      }
+    }
+    this.tree = tree;
+    this.render();
+  },
+
+  // Запомнить списки папок в браузере (содержимое файлов не запоминается — только имена и размеры).
+  remember() {
+    const saved = [];
+    for (const root of this.roots.values()) {
+      if (root.title === LOOSE) continue;
+      saved.push({ title: root.title, at: root.at, items: root.entries.map(e => [e.rel, e.size]) });
+    }
+    return handleBox.set('каталог', saved);
+  },
+
+  // При запуске: показать запомненные папки (пока не подключёнными).
+  async restore() {
+    const saved = await handleBox.get('каталог');
+    this.handles = (await handleBox.get('ручки-папок')) || {};
+    if (!Array.isArray(saved)) return;
+    for (const root of saved) {
+      if (!root || !root.title || !Array.isArray(root.items)) continue;
+      this.addRoot(root.title, root.items.map(([path, size]) => ({ path, size })), false);
+      this.roots.get(nfc(root.title)).at = root.at || 0;
+    }
+  },
+
+  forgetAll() {
+    this.roots.clear();
+    this.handles = {};
+    this.rebuild();
+    handleBox.set('ручки-папок', {});
+    return this.remember();
+  },
+
+  // ---------- откуда берётся список ----------
 
   /*
    * Список из системного окна выбора (папка или несколько файлов).
@@ -62,27 +127,28 @@ const library = {
    */
   async loadFiles(fileList) {
     const files = Array.from(fileList);
-    if (!files.length) return 0;
+    if (!files.length) return { title: null, count: 0 };
     const paths = files.map(f => nfc(f.webkitRelativePath || f.name));
     const first = paths[0].split('/');
-    const sameRoot = first.length > 1 && paths.every(p => p.startsWith(first[0] + '/'));
-    const title = sameRoot ? first[0] : 'Выбранные файлы';
+    const isFolder = first.length > 1 && paths.every(p => p.startsWith(first[0] + '/'));
+    const title = isFolder ? first[0] : LOOSE;
     const raw = [];
     let nativeState = null;
     files.forEach((file, i) => {
-      const path = sameRoot ? paths[i].slice(first[0].length + 1) : paths[i];
+      const path = isFolder ? paths[i].slice(first[0].length + 1) : paths[i];
       if (path === 'Читальня — данные/состояние.json') nativeState = file;
       raw.push({ path, size: file.size, getBlob: async () => file });
     });
-    const count = this.setEntries(title, raw);
-    if (nativeState) await this.takeNativeState(() => nativeState.text());
-    return count;
+    const count = this.addRoot(title, raw);
+    if (nativeState) await this.takeNativeState(title, () => nativeState.text());
+    await this.remember();
+    return { title, count };
   },
 
   /*
-   * Папка через «ручку» (Chrome на компьютере). Обходится вся, зато
-   * браузер помнит папку между запусками. Размер файла здесь не узнать,
-   * не открыв его, поэтому ключ документа вычисляется при открытии.
+   * Папка через «ручку» (Chrome на компьютере). Браузер помнит такую папку
+   * между запусками, и её можно подключить без окна выбора. Размер файла здесь
+   * не узнать, не открыв его, поэтому ключ документа вычисляется при открытии.
    */
   async loadHandle(dirHandle, onProgress) {
     const raw = [];
@@ -101,20 +167,24 @@ const library = {
       }
     };
     await walk(dirHandle, '');
-    const count = this.setEntries(nfc(dirHandle.name), raw);
+    const title = nfc(dirHandle.name);
+    const count = this.addRoot(title, raw);
+    this.handles[title] = dirHandle;
+    handleBox.set('ручки-папок', this.handles);
     if (stateHandle) {
-      await this.takeNativeState(async () => (await (await stateHandle.getFileHandle('состояние.json')).getFile()).text());
+      await this.takeNativeState(title, async () => (await (await stateHandle.getFileHandle('состояние.json')).getFile()).text());
     }
-    return count;
+    await this.remember();
+    return { title, count };
   },
 
   // Перетаскивание файлов и папок в окно (на компьютере).
   async loadDrop(dataTransfer) {
-    const roots = Array.from(dataTransfer.items || [])
+    const tops = Array.from(dataTransfer.items || [])
       .map(item => item.webkitGetAsEntry ? item.webkitGetAsEntry() : null).filter(Boolean);
-    if (!roots.length) return this.loadFiles(dataTransfer.files);
+    if (!tops.length) return this.loadFiles(dataTransfer.files);
+    const single = tops.length === 1 && tops[0].isDirectory;
     const raw = [];
-    const single = roots.length === 1 && roots[0].isDirectory;
     const walk = async (entry, prefix) => {
       const name = nfc(entry.name);
       if (entry.isFile) {
@@ -127,18 +197,21 @@ const library = {
       for (;;) {
         const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
         if (!batch.length) break;
-        for (const kid of batch) await walk(kid, prefix + (single && entry === roots[0] ? '' : name + '/'));
+        for (const kid of batch) await walk(kid, prefix + (single && entry === tops[0] ? '' : name + '/'));
       }
     };
-    for (const entry of roots) await walk(entry, '');
-    return this.setEntries(single ? nfc(roots[0].name) : 'Перетащенные файлы', raw);
+    for (const entry of tops) await walk(entry, '');
+    const title = single ? nfc(tops[0].name) : LOOSE;
+    const count = this.addRoot(title, raw);
+    await this.remember();
+    return { title, count };
   },
 
-  // Место чтения и закладки из программы для Mac, если её данные лежат в выбранной папке.
-  async takeNativeState(readText) {
+  // Место чтения и закладки из программы для Mac, если её данные лежат в показанной папке.
+  async takeNativeState(title, readText) {
     try {
-      const changed = store.importNative(await readText(), path => {
-        const entry = this.byPath.get(path);
+      const changed = store.importNative(await readText(), rel => {
+        const entry = this.byPath.get(title + '/' + rel);
         return entry ? entry.key || ('путь|' + entry.path) : null;
       });
       if (changed) toast('Подхвачены места чтения и закладки из программы для Mac: ' + plural(changed, 'документ', 'документа', 'документов'));
@@ -147,30 +220,31 @@ const library = {
 
   // ---------- поиск записи ----------
 
-  // Запись для строки из «Недавних»: сначала по имени и размеру, потом по пути.
-  find(recent) {
-    return this.byKey.get(recent.key) || (recent.path && this.byPath.get(recent.path)) || null;
+  // Запись по строке из «Недавних» или по отложенной просьбе: по имени и размеру, потом по пути.
+  find(wanted) {
+    return (wanted.key && this.byKey.get(wanted.key)) || (wanted.path && this.byPath.get(wanted.path)) || null;
   },
 
   // ---------- отрисовка ----------
 
   render() {
-    const tree = $('#catalog-tree');
-    tree.textContent = '';
-    tree.className = 'tree';
+    const box = $('#catalog-tree');
+    box.textContent = '';
+    box.className = 'tree';
     this.leaves.clear();
-    $('#catalog-filter').hidden = !this.root || this.entries.length < 8;
+    const total = this.entries.length, folders = this.roots.size;
+    $('#catalog-filter').hidden = total < 8;
     $('#catalog-filter').value = '';
-    if (!this.root) { $('#catalog-head').textContent = ''; return; }
-    $('#catalog-head').textContent = this.title + ' — ' + plural(this.entries.length, 'документ', 'документа', 'документов');
-    if (!this.entries.length) {
-      tree.append(h('div', { class: 'note', text: 'В выбранном нет ни PDF, ни DjVu.' }));
-      return;
-    }
-    this.fillFolder(tree, this.root);
-    // Единственную папку верхнего уровня раскрываем сразу — незачем заставлять нажимать.
-    const top = $$(':scope > details', tree);
-    if (top.length === 1 && !this.root.docs.length) top[0].open = true;
+    const head = $('#catalog-head');
+    if (!folders) { head.textContent = ''; this.renderWelcome(); return; }
+    const offline = Array.from(this.roots.values()).filter(root => !root.live).length;
+    head.textContent = plural(folders, 'папка', 'папки', 'папок') + ', ' + plural(total, 'документ', 'документа', 'документов')
+      + (offline ? '. Не подключено: ' + offline + ' — коснитесь документа, и программа попросит показать папку.' : '');
+    this.fillFolder(box, this.tree);
+    // Единственную папку раскрываем сразу — незачем заставлять нажимать.
+    const top = $$(':scope > details', box);
+    if (top.length === 1) top[0].open = true;
+    this.renderWelcome();
   },
 
   // Содержимое папки строится, только когда её раскрывают: в архиве тысячи файлов.
@@ -179,7 +253,10 @@ const library = {
     for (const folder of folders) {
       const kids = h('div', { class: 'kids' });
       const details = h('details', null,
-        h('summary', null, h('span', { class: 'name', text: folder.name }), h('span', { class: 'count', text: String(folder.count) })),
+        h('summary', null,
+          h('span', { class: 'name', text: folder.name }),
+          folder.root && !folder.root.live ? h('span', { class: 'kind off', text: 'не подключена' }) : null,
+          h('span', { class: 'count', text: String(folder.count) })),
         kids);
       details.addEventListener('toggle', () => {
         if (details.open && !kids.childElementCount) this.fillFolder(kids, folder);
@@ -191,9 +268,9 @@ const library = {
 
   leaf(entry, withPath) {
     const title = entry.name.replace(/\.(pdf|djvu?)$/i, '');
-    const folder = entry.path.includes('/') ? entry.path.slice(0, entry.path.lastIndexOf('/')) : '';
+    const folder = entry.path.slice(0, entry.path.lastIndexOf('/'));
     const button = h('button', { class: 'leaf' + (entry === this.current ? ' on' : ''), onclick: () => app.openEntry(entry) },
-      h('span', { class: 'name' }, title, withPath && folder ? h('span', { class: 'small', text: folder }) : null),
+      h('span', { class: 'name' }, title, withPath ? h('span', { class: 'small', text: folder }) : null),
       h('span', { class: 'kind', text: entry.kind }),
       entry.size != null ? h('span', { class: 'count', text: formatSize(entry.size) }) : null);
     if (!withPath) this.leaves.set(entry, button);
@@ -202,10 +279,10 @@ const library = {
 
   // Фильтр: вместо дерева — плоский список совпадений по имени и пути.
   filter(text) {
-    const tree = $('#catalog-tree');
+    const box = $('#catalog-tree');
     const query = foldQuery(text);
-    if (!query) { this.render(); $('#catalog-filter').value = ''; return; }
-    tree.textContent = '';
+    if (!query) { this.render(); return; }
+    box.textContent = '';
     this.leaves.clear();
     const words = query.split(' ');
     const matches = this.entries.filter(entry => {
@@ -213,8 +290,8 @@ const library = {
       return words.every(word => hay.includes(word));
     });
     const LIMIT = 300;
-    for (const entry of matches.slice(0, LIMIT)) tree.append(this.leaf(entry, true));
-    tree.append(h('div', { class: 'note', text: matches.length ? (matches.length > LIMIT ? 'Показаны первые ' + LIMIT + ' из ' + matches.length + '. Уточните запрос.' : 'Найдено: ' + matches.length) : 'Ничего не найдено.' }));
+    for (const entry of matches.slice(0, LIMIT)) box.append(this.leaf(entry, true));
+    box.append(h('div', { class: 'note', text: matches.length ? (matches.length > LIMIT ? 'Показаны первые ' + LIMIT + ' из ' + matches.length + '. Уточните запрос.' : 'Найдено: ' + matches.length) : 'Ничего не найдено.' }));
   },
 
   setCurrent(entry) {
@@ -223,6 +300,16 @@ const library = {
     this.current = entry;
     const now = this.leaves.get(entry);
     if (now) now.classList.add('on');
+  },
+
+  // Кнопка «Каталог» на экране приветствия — когда есть запомненные папки.
+  renderWelcome() {
+    const button = $('#w-catalog');
+    button.hidden = !this.entries.length;
+    if (this.entries.length) {
+      button.textContent = 'Каталог: ' + plural(this.entries.length, 'документ', 'документа', 'документов')
+        + ' в ' + plural(this.roots.size, 'папке', 'папках', 'папках');
+    }
   },
 };
 

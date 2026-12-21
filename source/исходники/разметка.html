@@ -30,10 +30,9 @@
 
     <section class="panel" data-panel="catalog">
       <div class="panel-tools">
-        <button id="btn-open-folder" class="btn">Открыть папку</button>
+        <button id="btn-open-folder" class="btn">Добавить папку</button>
         <button id="btn-open-files" class="btn">Открыть файлы</button>
       </div>
-      <button id="btn-reopen" class="btn wide" hidden></button>
       <input id="catalog-filter" type="search" placeholder="Фильтр по названию" autocomplete="off" hidden>
       <div id="catalog-head" class="note"></div>
       <div id="catalog-tree"></div>
@@ -74,12 +73,12 @@
     <div id="welcome">
       <div class="welcome-box">
         <h1>Читальня</h1>
-        <p>Читает PDF и DjVu прямо с диска. Интернет не нужен, файлы никуда не отправляются.</p>
+        <p>Читает PDF и DjVu из iCloud Drive и с диска. Интернет не нужен, файлы никуда не отправляются.</p>
+        <button id="w-catalog" class="btn big wide" hidden></button>
         <div class="welcome-buttons">
           <button id="w-open-folder" class="btn big">Открыть папку библиотеки</button>
           <button id="w-open-files" class="btn big">Открыть файлы</button>
         </div>
-        <button id="w-reopen" class="btn big wide" hidden></button>
         <p class="note" id="welcome-hint"></p>
         <div id="w-recent" hidden>
           <div class="group-title">Недавние</div>
@@ -128,8 +127,9 @@
     <button class="menu-item" id="m-rotate">Повернуть по часовой</button>
     <button class="menu-item" id="m-reading">Режим чтения: убрать панели</button>
     <hr>
-    <button class="menu-item" id="m-open-folder">Открыть папку…</button>
+    <button class="menu-item" id="m-open-folder">Добавить папку в каталог…</button>
     <button class="menu-item" id="m-open-files">Открыть файлы…</button>
+    <button class="menu-item" id="m-forget">Забыть каталог</button>
     <hr>
     <button class="menu-item" id="m-export">Сохранить закладки и места чтения в файл</button>
     <button class="menu-item" id="m-import">Загрузить закладки и места чтения из файла</button>

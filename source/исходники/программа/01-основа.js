@@ -128,6 +128,37 @@ function isHiddenName(name) {
 // имя и размер. Путь не годится — на телефоне тот же файл выбирается иначе.
 const docKey = (name, size) => nfc(name) + '|' + size;
 
+// ---------- чтение файлов ----------
+
+/*
+ * Чтение «с терпением». Файл из iCloud, который ещё не загружен на устройство,
+ * может не прочитаться с первого раза: система только начинает его скачивать.
+ * Поэтому пробуем четыре раза с паузами; onWait сообщает, что идёт ожидание.
+ */
+async function readPatiently(read, onWait) {
+  let last;
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    try {
+      return await read();
+    } catch (err) {
+      last = err;
+      if (attempt === 4) break;
+      if (onWait) onWait(attempt);
+      await pause(1500);
+    }
+  }
+  throw last;
+}
+
+// Понятное объяснение, почему файл не прочитался.
+function explainReadError(err) {
+  const name = err && err.name;
+  if (name === 'NotReadableError' || name === 'NotFoundError' || name === 'SecurityError' || name === 'AbortError') {
+    return 'файл не читается. Если он в iCloud и ещё не загружен на это устройство — откройте его один раз в «Файлах» или выберите через «Открыть файлы»; если на диске — проверьте, что диск подключён';
+  }
+  return (err && err.message) || 'неизвестная ошибка';
+}
+
 // ---------- короткое сообщение внизу экрана ----------
 let toastTimer = 0;
 function toast(text, ms = 3200) {

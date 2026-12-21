@@ -125,6 +125,7 @@ input[type=search], .text-input {
 .tree summary:hover, .tree .leaf:hover, .row-item:hover { background: var(--accent-soft); }
 .tree .leaf.on, .row-item.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .tree .name, .row-item .name { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.tree .kind.off { color: var(--accent); border-color: var(--accent); text-transform: none; white-space: nowrap; }   /* «не подключена» */
 .tree .count, .row-item .meta { flex: 0 0 auto; color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
 .tree .kind { flex: 0 0 auto; font-size: 10px; color: var(--dim); border: 1px solid var(--line); border-radius: 4px; padding: 0 3px; text-transform: uppercase; }
 .row-item .small { display: block; color: var(--dim); font-size: 12px; font-weight: 400; }

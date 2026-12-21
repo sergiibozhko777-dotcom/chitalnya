@@ -9,10 +9,12 @@ const app = {
   state: null,        // его запись в памяти программы (место чтения, закладки)
   entry: null,        // его запись в каталоге, если открыт из каталога
   token: 0,           // растёт при каждом открытии: опоздавшее открытие отменяется
+  pending: null,      // что открыть, когда человек покажет папку: {key, path, name}
 
   // ---------- открытие ----------
 
   async openEntry(entry) {
+    if (!entry.getBlob) return this.connectFor(entry);      // папка запомнена, но сейчас не подключена
     const token = ++this.token;
     this.loading('Открывается «' + entry.name + '»…');
     let blob;
@@ -20,7 +22,7 @@ const app = {
       blob = await entry.getBlob();
     } catch (err) {
       this.loading(null);
-      toast('Файл «' + entry.name + '» не прочитался. Возможно, диск отключён.');
+      toast('«' + entry.name + '» не открылся: ' + explainReadError(err), 8000);
       console.warn(err);
       return false;
     }
@@ -28,17 +30,40 @@ const app = {
     return this.openBlob(blob, entry.name, entry, token);
   },
 
+  /*
+   * Документ из папки, которая запомнена, но сейчас не подключена. Страница
+   * не может сама дотянуться до iCloud или диска — папку должен показать
+   * человек. Запоминаем, что он хотел открыть, и просим показать папку;
+   * когда она подключится, документ откроется сам (см. afterLibrary).
+   */
+  async connectFor(entry) {
+    this.pending = { key: entry.key, path: entry.path, name: entry.name };
+    const handle = library.handles[entry.root];
+    if (handle && typeof handle.requestPermission === 'function') {
+      // Chrome на компьютере помнит папку: достаточно разрешения, окно выбора не нужно.
+      let answer = 'denied';
+      try { answer = await handle.requestPermission({ mode: 'read' }); } catch (err) { console.warn(err); }
+      if (answer === 'granted') return this.useHandle(handle);
+      delete library.handles[entry.root];                   // в следующий раз сразу откроется окно выбора
+      toast('Коснитесь документа ещё раз и покажите папку «' + entry.root + '».', 6000);
+      return false;
+    }
+    toast('Покажите папку «' + entry.root + '» — она подключится, и документ откроется.', 7000);
+    this.pickFolder();
+    return false;
+  },
+
   async openBlob(blob, name, entry = null, token = ++this.token) {
     name = nfc(name);
     this.loading('Открывается «' + name + '»…');
     let doc;
     try {
-      doc = await openDocument(blob, name);
+      doc = await openDocument(blob, name, () => this.loading('«' + name + '» ещё загружается на устройство…'));
     } catch (err) {
       console.warn(err);
       if (token === this.token) {
         this.loading(null);
-        toast('«' + name + '» не открылся: ' + (err && err.message || 'неизвестная ошибка'), 6000);
+        toast('«' + name + '» не открылся: ' + explainReadError(err), 8000);
       }
       return false;
     }
@@ -95,8 +120,11 @@ const app = {
 
   openRecent(item) {
     const entry = library.find(item);
-    if (entry) return this.openEntry(entry);
-    toast('Чтобы открыть «' + item.name + '», выберите папку или файл: сама страница диск не видит.', 5000);
+    if (entry) return this.openEntry(entry);      // если папка не подключена, openEntry попросит её показать
+    // Документа нет в каталоге (его открывали отдельным файлом): просим показать, где он лежит.
+    this.pending = { key: item.key, path: item.path, name: item.name };
+    toast('Покажите папку с «' + item.name + '» — он откроется на прежнем месте. Один файл — кнопкой «Открыть файлы».', 8000);
+    this.pickFolder();
   },
 
   // Запомнить, где остановились (вызывается при каждой смене страницы и вида).
@@ -112,16 +140,15 @@ const app = {
   // ---------- выбор папки и файлов ----------
 
   async pickFolder() {
-    // «Ручка» папки есть в Chrome на компьютере; там же страница, открытая
-    // с диска, может запомнить папку. В остальных случаях — обычное окно выбора.
+    // «Ручка» папки есть в Chrome на компьютере: такую папку браузер помнит
+    // между запусками. В остальных случаях (Safari, iPhone, iPad) — окно выбора.
     if (typeof window.showDirectoryPicker === 'function') {
       try {
         const handle = await window.showDirectoryPicker({ id: 'chitalnya', mode: 'read' });
         await this.useHandle(handle);
-        handleBox.set('библиотека', handle);
         return;
       } catch (err) {
-        if (err && err.name === 'AbortError') return;
+        if (err && err.name === 'AbortError') { this.pending = null; return; }
         console.warn('Читальня: выбор папки через «ручку» не удался, открываю обычное окно', err);
       }
     }
@@ -131,8 +158,8 @@ const app = {
   async useHandle(handle) {
     this.loading('Читаю папку «' + handle.name + '»…');
     try {
-      const count = await library.loadHandle(handle, n => this.loading('Читаю папку «' + handle.name + '»: документов ' + n + '…'));
-      this.afterLibrary(count);
+      const added = await library.loadHandle(handle, n => this.loading('Читаю папку «' + handle.name + '»: документов ' + n + '…'));
+      this.afterLibrary(added);
     } catch (err) {
       console.warn(err);
       toast('Папка не прочиталась: ' + (err && err.message || 'ошибка'), 5000);
@@ -147,21 +174,40 @@ const app = {
     if (!files.length) return;
     this.loading('Разбираю выбранное…');
     try {
-      const count = await library.loadFiles(files);
-      this.afterLibrary(count);
+      this.afterLibrary(await library.loadFiles(files));
     } finally {
       this.loading(null);
     }
   },
 
-  // После загрузки списка: один документ открываем сразу, несколько — показываем каталог.
-  afterLibrary(count) {
+  /*
+   * Папка или файлы показаны и добавлены в каталог. Если человек перед этим
+   * просил конкретный документ — открываем его. Иначе: один документ открываем
+   * сразу, несколько — показываем каталог.
+   */
+  afterLibrary({ title, count }) {
     renderRecent();
+    const wanted = this.pending;
+    this.pending = null;
+    if (wanted) {
+      const entry = library.find(wanted);
+      if (entry && entry.getBlob) { this.openEntry(entry); return; }
+      toast('В показанном нет «' + wanted.name + '».', 6000);
+    }
     if (!count) { toast('В выбранном нет ни PDF, ни DjVu.'); this.setSide(true); panels.setTab('catalog'); return; }
-    if (count === 1) { this.openEntry(library.entries[0]); return; }
+    if (count === 1) { this.openEntry(library.roots.get(title).entries[0]); return; }
     this.setSide(true);
     panels.setTab('catalog');
-    toast(library.title + ': ' + plural(count, 'документ', 'документа', 'документов'));
+    if (!wanted) toast('«' + title + '»: ' + plural(count, 'документ', 'документа', 'документов'));
+  },
+
+  // Убрать из каталога все запомненные папки (сами файлы никуда не деваются).
+  async forgetCatalog() {
+    const yes = await dialog({ title: 'Забыть каталог?', okText: 'Забыть',
+      text: 'Из каталога уйдут все запомненные папки. Файлы, места чтения и закладки останутся.' });
+    if (!yes) return;
+    await library.forgetAll();
+    toast('Каталог очищен.');
   },
 
   // ---------- вид окна ----------
@@ -291,17 +337,23 @@ function start() {
   on('m-spread', () => { viewer.setSpread(!viewer.spread); app.saveView(); app.updateMenu(); closeMenu(); });
   on('m-rotate', () => { viewer.rotate(); thumbs.reset(); if (panels.tab === 'thumbs') thumbs.activate(); app.saveView(); });
   on('m-reading', () => app.toggleReading(true));
-  on('m-open-folder', () => { closeMenu(); app.pickFolder(); });
-  on('m-open-files', () => { closeMenu(); $('#pick-files').click(); });
+  // Кнопки «Открыть папку» и «Открыть файлы» — новая просьба: прежняя отложенная забывается.
+  const pickFolder = () => { app.pending = null; app.pickFolder(); };
+  const pickFiles = () => { app.pending = null; $('#pick-files').click(); };
+  on('m-open-folder', () => { closeMenu(); pickFolder(); });
+  on('m-open-files', () => { closeMenu(); pickFiles(); });
+  on('m-forget', () => { closeMenu(); app.forgetCatalog(); });
   on('m-export', () => { closeMenu(); app.exportState(); });
   on('m-import', () => { closeMenu(); $('#pick-state').click(); });
   on('m-about', () => { closeMenu(); app.about(); });
 
   // Выбор папки и файлов.
-  for (const id of ['btn-open-folder', 'w-open-folder']) on(id, () => app.pickFolder());
-  for (const id of ['btn-open-files', 'w-open-files']) on(id, () => $('#pick-files').click());
+  for (const id of ['btn-open-folder', 'w-open-folder']) on(id, pickFolder);
+  for (const id of ['btn-open-files', 'w-open-files']) on(id, pickFiles);
+  on('w-catalog', () => { app.setSide(true); panels.setTab('catalog'); });
   on('pick-files', event => app.takeFiles(event.target), 'change');
   on('pick-folder', event => app.takeFiles(event.target), 'change');
+  on('pick-folder', () => { app.pending = null; }, 'cancel');      // окно выбора закрыли, ничего не показав
   on('pick-state', event => app.importState(event.target), 'change');
 
   // Боковая панель.
@@ -366,27 +418,22 @@ function start() {
   $('#welcome-hint').textContent = store.memoryOnly
     ? 'Браузер сейчас не даёт постоянной памяти: место чтения и закладки проживут только до закрытия страницы.'
     : touchDevice
-      ? 'Папку или файлы показывает системное окно выбора. На iPhone и iPad начните с папки одного журнала или одного года: так список появится быстрее.'
-      : 'Папку или файлы показывает системное окно выбора: укажите диск и папку с журналами.';
+      ? 'В окне выбора нажмите «Обзор» и укажите папку в iCloud Drive или на диске. Папка запомнится в каталоге. Начните с небольшой папки — так список появится быстрее.'
+      : 'Папку или файлы показывает системное окно выбора. Показанные папки запоминаются в каталоге.';
 
-  // Папка, которую браузер запомнил с прошлого раза (Chrome на компьютере).
-  handleBox.get('библиотека').then(handle => {
-    if (!handle || typeof handle.requestPermission !== 'function') return;
-    for (const id of ['btn-reopen', 'w-reopen']) {
-      const button = $('#' + id);
-      button.textContent = 'Открыть «' + nfc(handle.name) + '» снова';
-      button.hidden = false;
-      button.onclick = async () => {
-        const answer = await handle.requestPermission({ mode: 'read' });
-        if (answer === 'granted') { $('#btn-reopen').hidden = $('#w-reopen').hidden = true; app.useHandle(handle); }
-      };
-    }
-  });
+  // Папки, запомненные с прошлых запусков: каталог виден сразу, хотя папки ещё не подключены.
+  library.restore().then(() => renderRecent()).catch(err => console.warn('Читальня: каталог не восстановлен', err));
 
   // Страница, открытая с сайта, запоминает себя для работы без интернета
   // (это нужно для значка на экране «Домой» iPhone и iPad).
   if (location.protocol === 'https:' && 'serviceWorker' in navigator) {
+    const hadSaved = !!navigator.serviceWorker.controller;      // страница уже была сохранена на устройстве
     navigator.serviceWorker.register('sw.js').catch(err => console.warn('Читальня: работа без сети не настроена', err));
+    // Пока мы запускались, с сайта пришла новая версия. Если документ ещё не открыт —
+    // сразу перечитываем страницу, чтобы обновление не ждало следующего запуска.
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (hadSaved && !app.doc) location.reload();
+    });
   }
 }
 
@@ -406,9 +453,9 @@ window.chitalnyaTest = {
     return app.openBlob(await response.blob(), name || decodeURIComponent(url.split('/').pop()));
   },
 
-  // Каталог из списка адресов: [{path, url, size}].
+  // Папка каталога из списка адресов: [{path, url, size}].
   libraryFromUrls(title, list) {
-    return library.setEntries(title, list.map(item => ({
+    return library.addRoot(title, list.map(item => ({
       path: item.path, size: item.size,
       getBlob: async () => (await fetch(item.url)).blob(),
     })));
@@ -456,7 +503,7 @@ window.chitalnyaTest = {
       failed: Array.from(viewer.rendered.entries()).filter(([, v]) => v.failed).map(([i]) => i),
       hits: searcher.hits.length, hitPages: Array.from(new Set(searcher.hits.map(hit => hit.page))),
       marks: app.state ? app.state.marks.map(m => ({ page: m.page, title: m.title })) : [],
-      library: { title: library.title, docs: library.entries.length },
+      library: { roots: Array.from(library.roots.values()).map(root => ({ title: root.title, live: root.live, docs: root.entries.length })), docs: library.entries.length },
     };
   },
 };

@@ -9,7 +9,7 @@
  * изменилась метка — устройство скачает новую версию при следующем
  * открытии с интернетом.
  */
-const CACHE = 'chitalnya-154a2c54c31b';
+const CACHE = 'chitalnya-f8440758dfe2';
 const FILES = ['./', './index.html', './manifest.webmanifest', './icon-180.png', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', event => {

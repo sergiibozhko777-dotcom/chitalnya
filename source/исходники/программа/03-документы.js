@@ -45,9 +45,14 @@ class FileRangeTransport extends pdfjs.PDFDataRangeTransport {
     this.closed = false;
   }
   requestDataRange(begin, end) {
-    this.blob.slice(begin, end).arrayBuffer().then(
+    readPatiently(() => this.blob.slice(begin, end).arrayBuffer()).then(
       buffer => { if (!this.closed) this.onDataRange(begin, new Uint8Array(buffer)); },
-      err => console.warn('Читальня: не прочитался кусок файла', err));
+      err => {
+        // Кусок так и не прочитался (диск отключён, файл не загружен из iCloud).
+        // Молчать нельзя: PDF.js ждал бы этот кусок вечно.
+        console.warn('Читальня: не прочитался кусок файла', err);
+        if (!this.closed && this.onFail) this.onFail(err);
+      });
   }
   abort() { this.closed = true; }
 }
@@ -75,13 +80,18 @@ class PdfDoc {
       try { if (worker) worker.destroy(); } catch (err) { console.warn(err); }
       if (thread) thread.terminate();
     };
+    const transport = new FileRangeTransport(blob);
     let task, pdf;
     try {
       try {
-        task = pdfjs.getDocument({ ...common, range: new FileRangeTransport(blob), disableAutoFetch: true, disableStream: true, rangeChunkSize: 262144 });
-        pdf = await task.promise;
+        // Открытие ждёт либо PDF.js, либо отказа чтения файла — что случится раньше.
+        const unreadable = new Promise((_, reject) => { transport.onFail = reject; });
+        unreadable.catch(() => {});
+        task = pdfjs.getDocument({ ...common, range: transport, disableAutoFetch: true, disableStream: true, rangeChunkSize: 262144 });
+        pdf = await Promise.race([task.promise, unreadable]);
       } catch (err) {
         if (err && err.name === 'PasswordException') throw new Error('документ закрыт паролем');
+        try { task.destroy(); } catch (e) { console.warn(e); }
         // Чтение по частям не удалось (редкие повреждённые файлы) — читаем целиком.
         console.warn('Читальня: PDF не открылся по частям, читаю целиком', err);
         task = pdfjs.getDocument({ ...common, data: new Uint8Array(await blob.arrayBuffer()) });
@@ -91,6 +101,13 @@ class PdfDoc {
       release();
       throw err;
     }
+    // Документ открыт. Если файл перестанет читаться позже — сказать об этом один раз.
+    let warned = false;
+    transport.onFail = () => {
+      if (warned) return;
+      warned = true;
+      toast('Файл перестал читаться: проверьте, что диск подключён, а файл из iCloud загружен на устройство.', 8000);
+    };
     const doc = new PdfDoc();
     doc.kind = 'pdf';
     doc.release = release;
@@ -387,8 +404,8 @@ function drawImageData(image, pixelWidth, rotation, canvas) {
  * Формат определяется по первым байтам файла, а не по расширению: имя
  * на телефоне может прийти любым. PDF начинается с «%PDF», DjVu — с «AT&TFORM».
  */
-async function openDocument(blob, name) {
-  const head = new Uint8Array(await blob.slice(0, 1024).arrayBuffer());
+async function openDocument(blob, name, onWait) {
+  const head = new Uint8Array(await readPatiently(() => blob.slice(0, 1024).arrayBuffer(), onWait));
   const start = String.fromCharCode(...head.subarray(0, 8));
   const asText = String.fromCharCode(...head);
   if (start.startsWith('AT&TFORM')) return DjvuDoc.open(blob);
